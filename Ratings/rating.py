@@ -10,6 +10,8 @@ from tqdm import tqdm
 import logging
 from scipy.stats import rankdata
 import configparser
+from scipy.special import expit
+import numpy as np
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +69,7 @@ def estimate_p_values(R, rates, N, base = ELO_BASE, norm = ELO_NORM):
     p = estimate_exact_prob(R, rates, base, norm)
     return (sum(p[:N+1]), sum(p[N:]))
 
-def max_like(R, rates, gets, is_team = True, max_steps = 10000, eps = 0.00001, base = ELO_BASE, norm = ELO_NORM):
+def max_like_old(R, rates, gets, is_team = True, max_steps = 10000, eps = 0.00001, base = ELO_BASE, norm = ELO_NORM):
 #    start_time = datetime.now()
     step = R*0.34
     N = len(rates)
@@ -109,6 +111,154 @@ def max_like(R, rates, gets, is_team = True, max_steps = 10000, eps = 0.00001, b
             break
 #    print("max_like: " + str(datetime.now() - start_time)+"   " + str(max_steps) + " " + str(step))
     return (R)
+
+
+# ---------------------------------------------------------------- single ---
+def _newton_single(R, rates_arr, target, k, max_steps, eps):
+    """Newton + bisection-fallback для одного R.
+    f(R) = sum(sigmoid(k*(R-r))) - target монотонно растёт по R,
+    поэтому держим скобку [lo, hi] и при вылете из неё делаем бисекцию.
+    """
+    N = rates_arr.size
+    if N == 0 or target <= 0:
+        return float(MIN_QUESTION_RATING)
+    if target >= N:
+        return float(MAX_QUESTION_RATING)
+
+    lo = float(MIN_QUESTION_RATING)
+    hi = float(MAX_QUESTION_RATING)
+    R = min(max(float(R), lo), hi)
+
+    for _ in range(max_steps):
+        p = expit((R - rates_arr) * k)          # shape (N,)
+        f = p.sum() - target
+        fp = k * (p * (1.0 - p)).sum()
+
+        if abs(f) < eps or fp <= 1e-12:
+            break
+
+        if f > 0.0:
+            hi = R
+        else:
+            lo = R
+
+        R_new = R - f / fp
+        if not (lo < R_new < hi):                # safeguard
+            R_new = 0.5 * (lo + hi)
+
+        if abs(R_new - R) < eps:
+            return float(R_new)
+        R = R_new
+
+    return float(R)
+
+
+def max_like(R, rates, gets, is_team=True, max_steps=100, eps=1e-5,
+             base=None, norm=None):
+    """Drop-in замена старой max_like (Newton вместо биссекции).
+
+    Изменения по сравнению с оригиналом:
+      * base/norm = None → берём текущие глобалы ELO_BASE/ELO_NORM
+        (в старой версии base=ELO_BASE связывался на def-времени и не
+        подхватывал set_constants — это был латентный баг);
+      * max_steps и eps имеют другие значения по умолчанию, потому что
+        Ньютону хватает ~10 итераций, а не 10000.
+    """
+    if base is None:
+        base = ELO_BASE
+    if norm is None:
+        norm = ELO_NORM
+
+    rates_arr = np.asarray(rates, dtype=np.float64)
+    N = rates_arr.size
+
+    if isinstance(gets, (list, tuple, np.ndarray)):
+        g = float(np.sum(gets))
+    else:
+        g = float(gets)
+    target = g if is_team else float(N) - g
+
+    k = math.log(base) / norm
+    return _newton_single(R, rates_arr, target, k, max_steps, eps)
+
+
+# ---------------------------------------------------------------- batch ----
+def max_like_batch(R_vec, rate_mat, gets_vec, is_team=True,
+                   max_steps=100, eps=1e-5, base=None, norm=None):
+    """Векторизованный Newton сразу для всех вопросов турнира.
+
+    Параметры
+    ---------
+    R_vec    : (Q,)     начальные приближения (например, все 1000)
+    rate_mat : (Q, T)   матрица рейтингов команд; NaN там, где команда
+                        не слышала/не играла вопрос (mask == '-' или
+                        mask короче Q)
+    gets_vec : (Q,)     число команд, взявших вопрос
+    is_team  : True  → target = gets_vec,         R = рейтинг команды
+               False → target = N_vec - gets_vec, R = сложность вопроса
+
+    Возвращает : (Q,)  numpy-массив MLE-оценок.
+    """
+    if base is None:
+        base = ELO_BASE
+    if norm is None:
+        norm = ELO_NORM
+
+    rate_mat = np.asarray(rate_mat, dtype=np.float64)
+    gets_arr = np.asarray(gets_vec, dtype=np.float64)
+    Q, T = rate_mat.shape
+
+    valid       = ~np.isnan(rate_mat)
+    rate_filled = np.where(valid, rate_mat, 0.0)
+    N_vec       = valid.sum(axis=1).astype(np.float64)
+    target      = gets_arr if is_team else (N_vec - gets_arr)
+
+    R = np.clip(np.asarray(R_vec, dtype=np.float64).copy(),
+                MIN_QUESTION_RATING, MAX_QUESTION_RATING)
+
+    # тривиальные строки — сразу в границы
+    trivial_min = (target <= 0) | (N_vec <= 0)
+    trivial_max = target >= N_vec
+    R = np.where(trivial_min, float(MIN_QUESTION_RATING), R)
+    R = np.where(trivial_max, float(MAX_QUESTION_RATING), R)
+
+    active_idx = np.where(~(trivial_min | trivial_max))[0]
+    if active_idx.size == 0:
+        return R
+
+    k        = math.log(base) / norm
+    step_cap = float(norm)                       # 1 norm-unit на шаг
+
+    for _ in range(max_steps):
+        if active_idx.size == 0:
+            break
+
+        # работаем только с ещё не сошедшимися строками
+        sub_rate  = rate_filled[active_idx]      # (n_active, T)
+        sub_valid = valid[active_idx]
+        sub_tgt   = target[active_idx]
+        sub_R     = R[active_idx]
+        sub_N     = N_vec[active_idx]
+
+        p  = expit((sub_R[:, None] - sub_rate) * k) * sub_valid
+        f  = p.sum(axis=1) - sub_tgt
+        fp = k * (p * (1.0 - p)).sum(axis=1)
+
+        step = f / np.maximum(fp, 1e-12)
+        step = np.clip(step, -step_cap, step_cap)
+
+        R_new = np.clip(sub_R - step, MIN_QUESTION_RATING, MAX_QUESTION_RATING)
+
+        # критерий: маленький шаг (по R) или уже исчерпали точность f
+        converged = (np.abs(step) < eps) | (np.abs(f) < eps * sub_N.max())
+        R[active_idx] = R_new
+        active_idx = active_idx[~converged]
+
+    return R
+
+
+
+
 
 def calculate_score(places, ratings, rating_is_places = True):
     if not rating_is_places:
@@ -296,8 +446,25 @@ def process_one_tournament_from_DB(DB, tournamentid, players_rating, individual_
             print("No question data")
             Q_hardnes = 10000
         
-        for q in question_gets:
-            question_values.append(max_like(1000, question_attempts[q], question_gets[q], False)) 
+                # --- Собираем (Q, T) матрицу один раз ---
+        qids      = sorted(question_gets.keys())                 # 1..Q
+        team_ids  = sorted(player_based_team_ratings.keys())
+        team_idx  = {tid: i for i, tid in enumerate(team_ids)}
+
+        rate_mat = np.full((len(qids), len(team_ids)), np.nan, dtype=np.float64)
+        gets_arr = np.array([question_gets[qid] for qid in qids], dtype=np.float64)
+
+        for tid, mask in masks.items():
+            rating = player_based_team_ratings.get(tid)
+            if rating is None:
+                continue
+            col = team_idx[tid]
+            for q_idx, ch in enumerate(mask):
+                if ch in ("0", "1", "?"):                        # '-' → остаётся NaN
+                    rate_mat[q_idx, col] = rating
+
+        R_init = np.full(len(qids), 1000.0)
+        question_values = max_like_batch(R_init, rate_mat, gets_arr, is_team=False).tolist() 
     else:
         if question_number > 0:
             qval = max_like(1000, local_teams_rates, total_gets/question_number, False)
@@ -1027,7 +1194,7 @@ def estimate_earliest_release(rating_db, data_db):
         return (season_by_datestring(mindata[0]))
 
 
-# @profile
+@profile
 def main():
 
     if len(sys.argv) <= 1:
@@ -1075,7 +1242,7 @@ def main():
             start_from_release = min(start_from_release_by_update, start_from_release_by_rates)
         else:
             start_from_release = start_from_release_by_rates
-        # start_from_release = 0
+        start_from_release = 0
         # print(rating_db)
         print(start_from_release, start_from_release_by_rates, start_from_release_by_update)
         # exit(0)
@@ -1119,10 +1286,10 @@ def main():
         
     logging.info("move finished")
     
-# import cProfile
-# import pstats
+import cProfile
+import pstats
 if __name__ == "__main__":
-    main()
-    # cProfile.run('main()', 'profile_results.prof')
-    # p = pstats.Stats('profile_results.prof')
-    # p.strip_dirs().sort_stats('cumulative').print_stats(10)
+    # main()
+    cProfile.run('main()', 'profile_results.prof')
+    p = pstats.Stats('profile_results.prof')
+    p.strip_dirs().sort_stats('cumulative').print_stats(10)
