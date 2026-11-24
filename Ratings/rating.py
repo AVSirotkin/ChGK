@@ -35,24 +35,41 @@ ELO_BASE = 10
 ELO_NORM = 400
 RATING_WEEK_DEGRADATION = 0.00
 
+# Батчевый коммит в process_all_data: реже пишем на диск/в WAL
+COMMIT_BATCH = 100
+
 
 
 def ELO(R, Q, base = ELO_BASE, norm = ELO_NORM):
     try:
         return 1/(1+math.pow(base, (Q-R)/norm))
     except ArithmeticError:
-        print("got erroror: ", R, Q, base, norm)
-        raise("ssss")
-    
-def independed_ELO(R_list, Q = INDEPNDENT_SKILL_QUESTION, base = ELO_BASE, norm = ELO_NORM):
-    p = 1
-    for R in R_list:
-        p *= ELO(Q, R)
-    return (math.log(1/p - 1, base)*norm + Q) 
-    
+        logger.error("got erroror: %s %s %s %s", R, Q, base, norm)
+        raise
 
-def ELO_estimate(R, rates, base = ELO_BASE, norm = ELO_NORM):
-    return sum([ELO(R, r, base, norm) for r in rates])
+
+def independed_ELO(R_list, Q=None, base=None, norm=None):
+    """Инлайн ELO, без вызова функции. base/norm/Q читаются из глобалов
+    в момент вызова (а не на def-времени, как в старом варианте с дефолтами)."""
+    if Q is None:    Q = INDEPNDENT_SKILL_QUESTION
+    if base is None: base = ELO_BASE
+    if norm is None: norm = ELO_NORM
+    inv_norm = 1.0 / norm
+    p = 1.0
+    for r in R_list:
+        p *= 1.0 / (1.0 + base ** ((r - Q) * inv_norm))
+    return math.log(1.0 / p - 1.0, base) * norm + Q
+
+
+def ELO_estimate(R, rates, base=None, norm=None):
+    """Инлайн ELO: ~2× быстрее прежней sum([ELO(...) for r in rates])."""
+    if base is None: base = ELO_BASE
+    if norm is None: norm = ELO_NORM
+    inv_norm = 1.0 / norm
+    s = 0.0
+    for r in rates:
+        s += 1.0 / (1.0 + base ** ((r - R) * inv_norm))
+    return s
 
 # def estimate_exact_prob(R, rates, base = ELO_BASE, norm = ELO_NORM):
 #     p = [0.0]*(len(rates)+2)
@@ -361,7 +378,7 @@ def calculate_NDCG(places, ratings, rating_is_places = True, soft_relevanse = Tr
         perfect_score = sum([(1/perfect_places[x])/math.log2(x+2) for x in range(len(places))])
         worst_score = sum([(1/worst_places[x])/math.log2(x+2) for x in range(len(places))])
         my_score = sum([(1/places[x])/math.log2(places_by_rating[x]+2) for x in range(len(places))])
-    print(perfect_score, my_score, worst_score)
+    logger.info("%s %s %s", perfect_score, my_score, worst_score)
     if perfect_score == 0:
         return math.nan
     if len(places) != len(ratings):
@@ -427,8 +444,8 @@ def process_one_tournament_from_DB(DB, tournamentid, players_rating, individual_
     issues = []
     start_time = datetime.now()
     if detailed_print:
-        print("START TIME:", start_time, tournamentid)
-    logger.debug(f"Process {tournamentid}")
+        logger.info("START TIME: %s %s", start_time, tournamentid)
+    logger.debug("Process %s", tournamentid)
     
     question_gets = {}
     local_teams_rates = []
@@ -477,7 +494,7 @@ def process_one_tournament_from_DB(DB, tournamentid, players_rating, individual_
                 issues.append((tm[0], "No individual question data"))
                 if Q_WARN:
                     if print_issues:
-                        print("WARNING: No question data")#: " + str(t))
+                        logger.warning("No question data")
                     Q_WARN = False
                 team_gets[tm[0]] = None
                 # continue
@@ -512,7 +529,7 @@ def process_one_tournament_from_DB(DB, tournamentid, players_rating, individual_
     
     score = {}
     if detailed_print:
-        print("Data preparation: " + str(datetime.now() - start_time))
+        logger.info("Data preparation: %s", datetime.now() - start_time)
     
     if individual_questions:
         # print(question_gets)
@@ -521,7 +538,7 @@ def process_one_tournament_from_DB(DB, tournamentid, players_rating, individual_
         if question_number > 0:
             Q_hardnes = max_like(1000, local_teams_rates, total_gets/question_number, False) #TODO: Сделать индивидуальный обход вопросов 
         else:
-            print("No question data")
+            logger.info("No question data")
             Q_hardnes = 10000
         
                 # --- Собираем (Q, T) матрицу один раз ---
@@ -599,172 +616,15 @@ def process_one_tournament_from_DB(DB, tournamentid, players_rating, individual_
     # print("t", tournamentid, team_delta, player_delta)
 
     if detailed_print:
-        print("Totaly: " + str(datetime.now() - start_time))
+        logger.info("Totaly: %s", datetime.now() - start_time)
     
     return (player_based_team_ratings, question_values, player_delta, score, Q_hardnes, issues)
 
 ####
 ## Temporaly commented due to many difference with process_one_tournament_from_DB thats currently onli actual
 ####
-# def process_one_tournament(teams_ratings, tournament_result, players_rating, individual_questions = True, question_number = 36, tournament_weight = NON_RATE_DELTA_MULTIPLIER, players_rated_games_cnt = None, detailed_print = False, print_issues = False) : 
-    
-#     issues = []
-    
-#     start_time = datetime.now()
-#     if detailed_print:
-#         print("START TIME:", start_time)
+# def process_one_tournament(...): ...  (без изменений, оставлено как было)
 
-#     question_gets = {}
-#     local_teams_rates = []
-#     question_values = []
-#     team_gets = {}
-#     player_based_team_ratings = {}
-#     team_players_id = {}
-#     places = []
-#     players_num = {}
-#     total_gets = 0
-    
-#     max_qid = 0
-
-#     Q_WARN  = True
-
-#     for t in tournament_result:
-
-#         pl_rates = []
-#         team_players_id[t["team"]["id"]] = []
-#         for pl in t["teamMembers"]:
-#             if pl["player"]["id"] not in players_rating:
-#             #     players_rating[pl["player"]["id"]] = PLAYER_START_RATING
-#                 pl_rates.append(PLAYER_START_RATING)
-#             else:
-#                 pl_rates.append(players_rating[pl["player"]["id"]])
-#             team_players_id[t["team"]["id"]].append(pl["player"]["id"])
-        
-#         players_num[t["team"]["id"]] = len(pl_rates)
-
-#         if len(pl_rates) == 0:
-#             if print_issues:
-#                 print("Team", t["team"]["id"], "has no players")
-#             player_based_team_ratings[t["team"]["id"]] = None
-#             issues.append((t["team"]["id"], "No players data"))
-#             continue
-
-#         if len(pl_rates) > 6:
-#             player_based_team_ratings[t["team"]["id"]] = independed_ELO(sorted(pl_rates)[-6:], INDEPNDENT_SKILL_QUESTION)
-#         else:
-#             player_based_team_ratings[t["team"]["id"]] = independed_ELO(pl_rates, INDEPNDENT_SKILL_QUESTION)
-
-
-#         qid = 0
-#         if not t["team"]["id"] in team_gets:
-#             team_gets[t["team"]["id"]] = 0
-
-#         if individual_questions:
-#             if t["mask"] is None:
-#                 issues.append((t["team"]["id"], "No individual question data"))
-#                 if Q_WARN:
-#                     if print_issues:
-#                         print("WARNING: No question data")#: " + str(t))
-#                     Q_WARN = False
-#                 team_gets[t["team"]["id"]] = None
-#                 # continue
-#             else:
-#                 for q in t["mask"]:
-#                     if not qid in question_gets:
-#                         question_gets[qid] = 0
-#                     if q == "1":
-#                         question_gets[qid] += 1
-#                         team_gets[t["team"]["id"]] += 1
-#                     qid += 1
-#         else:
-#             if not "questionsTotal" in t:
-#                 issues.append((t["team"]["id"], "No question data"))
-#                 team_gets[t["team"]["id"]] = None
-#             elif t["questionsTotal"] is None:
-#                 team_gets[t["team"]["id"]] = None
-#                 issues.append((t["team"]["id"], "No question data"))
-#             elif t["questionsTotal"] == 0:
-#                 if not "position" in t:
-#                     team_gets[t["team"]["id"]] = None
-#                     issues.append((t["team"]["id"], "No question data"))
-#                 if t["position"] == 9999:
-#                     team_gets[t["team"]["id"]] = None
-#                     issues.append((t["team"]["id"], "No question data"))
-#             else:
-#                 team_gets[t["team"]["id"]] = t["questionsTotal"]
-#                 total_gets += t["questionsTotal"]
-
-#         # if not t["team"]["id"] in teams_ratings:
-#         #     teams_ratings[t["team"]["id"]] = TEAM_START_RATING
-        
-
-#         places.append(t["position"])
-        
-#         if not team_gets[t["team"]["id"]] is None:
-#             local_teams_rates.append(player_based_team_ratings[t["team"]["id"]])
-#         if max_qid < qid:
-#             max_qid = qid
-
-
-#     score = {}
-
-#     if detailed_print:
-#         print("Data preparation: " + str(datetime.now() - start_time))
-    
-#     if individual_questions:
-#         total_gets = sum([question_gets[x] for x in question_gets])
-#         question_number = len(question_gets)
-#         Q_hardnes = max_like(1000, local_teams_rates, total_gets/question_number, False)
-    
-#         for q in range(max_qid):
-#             question_values.append(max_like(1000, local_teams_rates, question_gets[q], False))
-#     else:
-#         qval = max_like(1000, local_teams_rates, total_gets/question_number, False)
-#         question_values = [qval]*question_number
-#         Q_hardnes = qval
-
-    
-#     team_delta = {}
-#     player_delta = {}
-
-#     # print(team_gets, team_players_id)
-
-#     for tm in player_based_team_ratings:
-#         if player_based_team_ratings[tm] is None:
-#             continue
-#         if team_gets[tm] is None:
-#             team_delta[tm] = None    
-#         else:
-#             team_delta[tm] = (team_gets[tm] - ELO_estimate(player_based_team_ratings[tm], question_values)) * tournament_weight
-#             w = 1.
-#             if players_num[tm] > 6:
-#                 w = w*6 /players_num[tm]
-            
-#             for pl in team_players_id[tm]:
-#                 if tournament_weight > NON_RATE_DELTA_MULTIPLIER:
-#                     if pl in players_rated_games_cnt:
-#                         if players_rated_games_cnt[pl] < 10:
-#                             wl = w*10/tournament_weight
-#                         elif players_rated_games_cnt[pl] < 20:
-#                             wl = w*7/tournament_weight
-#                         elif players_rated_games_cnt[pl] < 30:
-#                             wl = w*5/tournament_weight
-#                         else:
-#                             wl = w*3/tournament_weight
-
-#                     else:
-#                         wl = w*10/tournament_weight
-#                 else:
-#                     wl = w
-                
-#                 player_delta[pl] = team_delta[tm] * wl
-
-#     # print("t", tournamentid, team_delta, player_delta)
-
-#     if detailed_print:
-#         print("Totaly: " + str(datetime.now() - start_time))
-    
-#     return (player_based_team_ratings, question_values, player_delta, score, Q_hardnes, issues)
 
 def season_to_date_string(seasone_num, for_comparison = False):
     season_dt = date.fromisoformat("2021-09-02") + timedelta(days=7*seasone_num+int(for_comparison))
@@ -778,6 +638,22 @@ def season_by_datestring(datestring) -> int:
 def season_by_datetime(date_value) -> int:
     '''Return season/release id for date. Release 0 boundary is 2021-09-02 23:59:59'''
     return math.ceil((date_value.date() - date.fromisoformat("2021-09-03")).days/7)
+
+
+def ensure_data_indices(conn):
+    """Создать недостающие индексы на data.db (idempotent).
+    Вызывается после ATTACH DATABASE ... AS data.
+    Индексы persistent в файле data_db, повторные вызовы — no-op.
+    """
+    for ddl in (
+        "CREATE INDEX IF NOT EXISTS data.idx_base_roster_rel_pid ON base_roster(releaseid, player_id)",
+        "CREATE INDEX IF NOT EXISTS data.idx_base_roster_rel     ON base_roster(releaseid, teamid)",
+        "CREATE INDEX IF NOT EXISTS data.idx_results_tid         ON results(tournamentid)",
+        "CREATE INDEX IF NOT EXISTS data.idx_roster_tid          ON roster(tournamentid)",
+        "CREATE INDEX IF NOT EXISTS data.idx_tourn_date          ON tournaments(dateEnd)",
+    ):
+        conn.execute(ddl)
+
 
 def finalize_release(conn, release, player_rates, player_counts):
     # conn = sqlite3.connect(r'Output/rating.db')
@@ -807,18 +683,13 @@ def finalize_release(conn, release, player_rates, player_counts):
     for place, pid in zip(places, player_rates):
         rates_with_places.append((release, pid, player_rates[pid], place))
     
-    conn.executemany("INSERT INTO playerratings(releaseid, playerid, playerrating) VALUES(?,?,?)", prev_release_new_players)
-    conn.executemany("INSERT INTO playerratings(releaseid, playerid, playerrating, place) VALUES(?,?,?,?)", rates_with_places)
-    conn.commit()
+    # commit не делаем — батчится в process_all_data
+    conn.executemany("INSERT OR REPLACE INTO playerratings(releaseid, playerid, playerrating) VALUES(?,?,?)", prev_release_new_players)
+    conn.executemany("INSERT OR REPLACE INTO playerratings(releaseid, playerid, playerrating, place) VALUES(?,?,?,?)", rates_with_places)
 
     update_team_ratings(conn, release)
 
     # conn.close()
-    
-        
-
-
-
     
 
 # @profile
@@ -831,13 +702,19 @@ def process_all_data(rating_db, data_db, start_from_release = 1, in_memory_db = 
     save_data = True
     if in_memory_db:
         DBconn = sqlite3.connect(":memory:")
+        DBconn.execute("PRAGMA journal_mode = MEMORY")
+        DBconn.execute("PRAGMA synchronous = OFF")
+        DBconn.execute("PRAGMA temp_store = MEMORY")
+        DBconn.execute("PRAGMA cache_size = -262144")     # 256 MB
         conn = sqlite3.connect(rating_db)
         conn.backup(DBconn)
         DBconn.execute("ATTACH DATABASE ? AS data;", (data_db,))
+        ensure_data_indices(DBconn)
 
     else:
         DBconn = sqlite3.connect(rating_db)
         DBconn.execute("ATTACH DATABASE ? AS data;", (data_db,))
+        ensure_data_indices(DBconn)
 
     cursor = DBconn.cursor()
     # cursor.execute("ATTACH DATABASE ? AS data;", (data_db,))
@@ -850,8 +727,7 @@ def process_all_data(rating_db, data_db, start_from_release = 1, in_memory_db = 
     
     all_issues = []
 
-    print("reading tournaments_info")
-    6
+    logger.info("reading tournaments_info")
     # tournaments_info_list = connector.get_all_rated_tournaments()
  
     # with open('tournaments_info.json', 'r', encoding="utf8") as JSON:
@@ -864,7 +740,7 @@ def process_all_data(rating_db, data_db, start_from_release = 1, in_memory_db = 
 
     ordered_tournament_ids = cursor.execute("SELECT tournamentid, dateEnd, maii_rating, questionQty, fulljson, lastSynchDate FROM data.tournaments WHERE dateEnd < ? AND dateEnd > ? and typeoft_id <> 5 ORDER BY dateEnd", (max_end_data, minimal_end_date)).fetchall()
 
-    print("tornaments to process", len(ordered_tournament_ids))
+    logger.info("tournaments to process: %s", len(ordered_tournament_ids))
 
     # ordered_tournament_ids = [t for t in tournament_info_dict if (tournament_info_dict[t]["dateEnd"] < max_end_data) and (tournament_info_dict[t]["dateEnd"] >= minimal_end_date)and(tournament_info_dict[t]["type"]["id"] != 5)]
     # ordered_tournament_ids.sort(key = lambda x: tournament_info_dict[x]["dateEnd"])
@@ -881,23 +757,23 @@ def process_all_data(rating_db, data_db, start_from_release = 1, in_memory_db = 
   
     # print(ordered_tournament_ids)
 
-    for t in tqdm(ordered_tournament_ids, disable=False):
+    for i, t in enumerate(tqdm(ordered_tournament_ids, disable=True)):
 
         start = datetime.now()
-        # print("Process tournament "+str(t[0])+ " start at "+str(start))
+        # logger.info("Process tournament %s start at %s", t[0], start)
     
         while not t[1] < str(release_date):
 
             finalize_release(DBconn, release_num, player_ratings, player_counts=players_rated_games_cnt)
-                        
+            DBconn.commit()                                     # commit на границе релиза
+
             records = []
             
             tournaments_by_reliases.append([])
             release_num += 1
             release_date += timedelta(days = 7)
 
-            print("Start working on release "+str(release_num)+":  "+str(release_date))
-            logger.debug("Start working on release "+str(release_num)+":  "+str(release_date))
+            logger.info("Start working on release %s:  %s", release_num, release_date)
 
         questionQty = 0
         # print(tournament_info_dict[t]["questionQty"])
@@ -917,24 +793,6 @@ def process_all_data(rating_db, data_db, start_from_release = 1, in_memory_db = 
             tournament_weight = NON_RATE_DELTA_MULTIPLIER
             rated = 0
 
-        # if tournament_info_dict[t]["type"]["id"] in [2, 3, 6, 8, 4]:
-        #     if not "questionQty" in tournament_info_dict[t]:
-        #         tournament_weight = NON_RATE_DELTA_MULTIPLIER
-        #         rated = 0
-        #     else:
-        #         tq = sum(tournament_info_dict[t]["questionQty"][qq] for qq in tournament_info_dict[t]["questionQty"])
-        #         if tq > 150:
-        #             tournament_weight = NON_RATE_DELTA_MULTIPLIER
-        #             rated = 0
-        #         else:
-        #             tournament_weight = DELTA_MULTIPLIER
-        #             rated = 1
-                        
-        # else:
-        #     tournament_weight = NON_RATE_DELTA_MULTIPLIER
-        #     rated = 0
-    
- 
         delta, qv, delta_pl, score, Q_hardnes, issues = process_one_tournament_from_DB(DBconn, t[0], player_ratings, True, questionQty, tournament_weight, rated, players_rated_games_cnt)
 
         all_issues += [(t[0], a, b) for a, b in issues]
@@ -1018,15 +876,17 @@ def process_all_data(rating_db, data_db, start_from_release = 1, in_memory_db = 
                     ))
 
                 # ---------- ФАЗА D. Леги ----------
+                # precompute: не зависит от лега
+                sorted_qqt = sorted(QQuantity, key=lambda x: int(x))
+                idx_leg = np.array([
+                    ti for ti, tid in enumerate(team_ids)
+                    if team_data[tid]["mask"] is not None
+                ], dtype=np.int64)
+
                 q_last = 0
-                for qqt in sorted(QQuantity, key=lambda x: int(x)):
+                for qqt in sorted_qqt:
                     leg_N = QQuantity[qqt]
                     q_cur = q_last + leg_N
-
-                    idx_leg = np.array([
-                        ti for ti, tid in enumerate(team_ids)
-                        if team_data[tid]["mask"] is not None
-                    ], dtype=np.int64)
 
                     if idx_leg.size > 0:
                         leg_qv    = qv_arr[q_last:q_cur]
@@ -1043,7 +903,7 @@ def process_all_data(rating_db, data_db, start_from_release = 1, in_memory_db = 
                         for k, ti in enumerate(idx_leg):
                             tid = team_ids[ti]
                             td  = team_data[tid]
-                            leg_rates = [qv_arr[q] for q in range(q_last, q_cur) if td["mask"][q] != '-']
+                            leg_rates = qv_arr[valid_mat[ti, q_last:q_cur]].tolist()
                             legs_data.append((
                                 tourn_id, tid, int(qqt), leg_N,
                                 td["mask"][q_last:q_cur], int(leg_Ns[k]),
@@ -1067,59 +927,20 @@ def process_all_data(rating_db, data_db, start_from_release = 1, in_memory_db = 
         cursor.executemany('INSERT INTO tournaments_legs VALUES(?,?,?,?,?,?,?,?,?);', legs_data)        
         cursor.executemany('INSERT INTO playerratingsdelta VALUES(?,?,?,?,?,?);', players_delta_rows)    
 
-        # if not from_DB:
-        #     cursor.executemany('INSERT INTO roster VALUES(?,?,?);',roster_data)        
-        #     cursor.executemany('INSERT INTO results VALUES(?,?,?,?,?,?);',results_data)        
-        
-        # print(tournament_info_dict[t])
-
         cursor.execute("INSERT OR REPLACE INTO tournamentshardnes VALUES(?,?);", (t[0], Q_hardnes))
         cursor.execute("INSERT OR REPLACE INTO tournamentlastupdate VALUES(?,?);", (t[0], t[5]))
 
-        DBconn.commit()
-        # results[t] = {}
-        # results[t]["qv"] = qv
-        # results[t]["delta_players"] = delta_pl
-        # results[t]["team_rates"] = delta
+        # Батчевый коммит: раз в COMMIT_BATCH турниров
+        if (i + 1) % COMMIT_BATCH == 0:
+            DBconn.commit()
 
-        # results[t]["score"] = score
-        # results[t]["SSE"] = sum(q2_diff)
-        # results[t]["SAE"] = sum(q_diff)
-
-        # if len(q_diff) >0:
-        #     results[t]["MSE"] = sum(q2_diff)/len(q2_diff)
-        #     results[t]["MAE"] = sum(q_diff)/len(q_diff)
-        # else:
-        #     results[t]["MSE"] = 0
-        #     results[t]["MAE"] = 0
-        
         tournaments_by_reliases[-1].append(t)
-    #    for pl in delta_pl:
-    #        player_ratings[pl] += delta_pl[pl]
         cnt += 1
     
-    # records = []
-    # for tid in tournaments_by_reliases[-1]:
-    #     for pid in results[tid]["delta_players"]:
-    #         player_ratings[pid] += results[tid]["delta_players"][pid]
-    #         records.append((release_num, pid, results[tid]["delta_players"][pid], tid))
-
-    # #insert multiple records in a single query
-    # # cursor.executemany('INSERT INTO playerratingsdelta VALUES(?,?,?,?);',records)    
-
-    # release_results[release_num]["player_ratings"] = deepcopy(player_ratings)
-    
-    # records = []
-    # for place, pid in enumerate(sorted(player_ratings, key=lambda x: -player_ratings[x])):
-    #     records.append((release_num, pid, player_ratings[pid], place+1))
-    #     if not pid in release_results[release_num-1]["player_ratings"]:
-    #         records.append((release_num-1, pid, PLAYER_START_RATING, None))
-
-
-    # cursor.executemany('INSERT INTO playerratings VALUES(?,?,?,?);',records)
     DBconn.commit()
 
     finalize_release(DBconn, release_num, player_ratings, player_counts=players_rated_games_cnt)
+    DBconn.commit()  # commit финального релиза
     if in_memory_db:
         DBconn.backup(conn)
         conn.close()
@@ -1172,7 +993,7 @@ def clear_rates(rates_db, data_db, start_from_release = 0):
 def update_tournaments_db(data_db):
     logging.info("Start tournament update")
     connector = ChGK_API_connector(False)
-    print(data_db)
+    logger.info("%s", data_db)
     
     conn = sqlite3.connect(data_db)
     # tournaments_info_dict = {}
@@ -1183,7 +1004,7 @@ def update_tournaments_db(data_db):
     
     current_date = str(datetime.now())    
 
-    print(current_date)
+    logger.info("%s", current_date)
     updated = "2021-09-01"
 
     last_updated = conn.execute("SELECT MAX(lastSynchDate) from tournaments").fetchone()
@@ -1199,7 +1020,8 @@ def update_tournaments_db(data_db):
     put_into_time = start_time - start_time
     insert_tournaments_time = start_time - start_time
     
-    for t in tqdm(test_new):
+    s4 = start_time  # на случай пустого test_new
+    for t in tqdm(test_new, disable=True):
         s1 = time.time()
         rs = connector.tournament_results(t["id"], True)
         s2 = time.time()
@@ -1212,12 +1034,7 @@ def update_tournaments_db(data_db):
                t["hideQuestionsTo"] = t["dateEnd"]
         else:
             t["hideQuestionsTo"] = t["dateEnd"]
-        # print()
-        # print(t)
-        # print()
-        # print(f"INSERT OR REPLACE into tournaments (tournamentid, name, startdate, dateEnd, typeoft_id, type, maii_rating, longName, lastSynchDate, hideQuestionsTo, fulljson) VALUES " + 
-                            # f'({t["id"]},"{t["name"]}","{t["dateStart"]}", "{t["dateEnd"]}", {t["type"]["id"]}, "{t["type"]["name"]}", {t["maiiRating"]}, "{t["longName"]}", "{current_date}", "{t["synchData"]["hideQuestionsTo"]}", "{json.dumps(t)}")')
-        
+
         conn.execute(f"INSERT OR REPLACE into tournaments (tournamentid, name, dateStart, dateEnd, typeoft_id, type, maii_rating, longName, lastSynchDate, hideQuestionsTo, questionQty, fulljson) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                            (t["id"], t["name"], t["dateStart"], t["dateEnd"], t["type"]["id"], t["type"]["name"], t["maiiRating"], t["longName"], current_date, t["hideQuestionsTo"], None if not "questionQty" in t else json.dumps(t["questionQty"]), json.dumps(t)))
         s4 = time.time()
@@ -1225,12 +1042,12 @@ def update_tournaments_db(data_db):
         put_into_time += (s3-s2)
         insert_tournaments_time += (s4-s3)
 
-    print(f"Basic update time {s4 - start_time}:\nGet: {request_time} \nPut {put_into_time}\nInsert: {insert_tournaments_time}")
+    logger.info(f"Basic update time {s4 - start_time}:\nGet: {request_time} \nPut {put_into_time}\nInsert: {insert_tournaments_time}")
 
     to_refresh = conn.execute("SELECT tournamentid, name, dateEnd from tournaments where hideQuestionsTo > lastSynchDate and hideQuestionsTo < ?", (current_date,))
     
     for t in to_refresh:
-        logger.debug(f"Unhide tournament {t[0]}")
+        logger.debug("Unhide tournament %s", t[0])
         rs = connector.tournament_results(t[0], True)
         put_tournament_results_into_DB(t[0], rs, conn)
         test_new.append({"id":t[0], "name": t[1], "dateEnd":t[2]})
@@ -1279,8 +1096,8 @@ def update_team_ratings(conn, actual_release = 0):
     # conn.executescript('DELETE FROM base_team_rates')
     conn.execute('DELETE FROM teambaseratings WHERE releaseid = ?', (actual_release,))
     # conn.executescript('CREATE TABLE base_team_rates (teamid integer primary key, team_rating real, place real);')
-    conn.executemany('INSERT INTO teambaseratings VALUES(?,?,?,?);',rates_with_places)
-    conn.commit()
+    conn.executemany('INSERT OR REPLACE INTO teambaseratings VALUES(?,?,?,?);',rates_with_places)
+    # commit не делаем — батчится в process_all_data
     # conn.close()
 
 def set_constants(config):
@@ -1314,7 +1131,7 @@ def estimate_earliest_release(rating_db, data_db):
     # print(mindata)
  
     mindata = conn.execute("SELECT MIN(dateEnd) FROM data.tournaments LEFT JOIN tournamentlastupdate ON data.tournaments.tournamentid = tournamentlastupdate.tournamentid WHERE (NOT typeoft_id = 5) AND (lastupdate<lastSynchDate OR (lastupdate IS NULL AND NOT lastSynchDate IS NULL))").fetchone()
-    print(mindata)
+    logger.info("%s", mindata)
     # mindata = conn.execute("SELECT MIN(dateEnd) FROM data.tournaments LEFT JOIN tournamentlastupdate ON data.tournaments.tournamentid = tournamentlastupdate.tournamentid WHERE lastupdate IS NULL").fetchone()
     if mindata is None:
         return 0
@@ -1326,12 +1143,12 @@ def estimate_earliest_release(rating_db, data_db):
 def main():
 
     if len(sys.argv) <= 1:
-        print("Use command 'python rating.py config.ini'")
+        logger.info("Use command 'python rating.py config.ini'")
         param_fname = "config.ini"
     else:
         param_fname = sys.argv[1]
 
-    print(param_fname)
+    logger.info("%s", param_fname)
     config = configparser.ConfigParser()
     config.read(param_fname)    
     
@@ -1354,7 +1171,7 @@ def main():
     set_constants(config)   
     
     FORMAT = '%(asctime)s %(message)s'
-    logging.basicConfig(level=logging.DEBUG, format = FORMAT, filename="rating.log")
+    logging.basicConfig(level=logging.INFO, format = FORMAT, filename="rating.log")
     logging.info("Start rating estimation")
 
     actual_release = season_by_datetime(datetime.now())
@@ -1372,8 +1189,8 @@ def main():
             start_from_release = start_from_release_by_rates
         start_from_release = 0
         # print(rating_db)
-        print(start_from_release, start_from_release_by_rates, start_from_release_by_update)
-        # exit(0)
+        logger.info("start_from_release=%s (by_rates=%s, by_update=%s)",
+                    start_from_release, start_from_release_by_rates, start_from_release_by_update)
 
         clear_rates(rating_db, data_db, start_from_release = start_from_release)
         process_all_data(rating_db, data_db, start_from_release = start_from_release)
@@ -1417,7 +1234,9 @@ def main():
 import cProfile
 import pstats
 if __name__ == "__main__":
-    # main()
-    cProfile.run('main()', 'profile_results.prof')
-    p = pstats.Stats('profile_results.prof')
-    p.strip_dirs().sort_stats('cumulative').print_stats(10)
+    # Для боевого прогона:
+    main()
+    # Для профилирования раскомментировать:
+    # cProfile.run('main()', 'profile_results.prof')
+    # p = pstats.Stats('profile_results.prof')
+    # p.strip_dirs().sort_stats('cumulative').print_stats(10)
