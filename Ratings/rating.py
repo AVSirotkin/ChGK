@@ -142,7 +142,7 @@ def calculate_NDCG(places, ratings, rating_is_places = True, soft_relevanse = Tr
         return((my_score)/(perfect_score)) 
 
 def get_player_rating(connection, playerid, releaseid):
-    rate = connection.execute('SELECT playerrating FROM playerratings WHERE playerid='+str(playerid)+' AND releaseid='+str(releaseid)).fetchone()
+    rate = connection.execute('SELECT playerrating FROM playerratings WHERE playerid=? AND releaseid=?', (playerid, releaseid)).fetchone()
     if rate is None:
         return PLAYER_START_RATING
     else:
@@ -175,11 +175,11 @@ def put_tournament_results_into_DB(tournamentid, tournament_result, connection):
     connection.commit()
 
 
-    connection.execute(f'DELETE FROM results WHERE tournamentid = {tournamentid};')
+    connection.execute('DELETE FROM results WHERE tournamentid = ?;', (tournamentid,))
   
     
     # print(roster_info)
-    connection.execute(f'DELETE FROM roster WHERE tournamentid = {tournamentid};')
+    connection.execute('DELETE FROM roster WHERE tournamentid = ?;', (tournamentid,))
     
     connection.executemany('INSERT INTO roster VALUES(?,?,?);',roster_info)        
     
@@ -214,11 +214,11 @@ def process_one_tournament_from_DB(DB, tournamentid, players_rating, individual_
 
 
     Q_WARN  = True
-    individual_data = DB.execute(f"SELECT teamid from data.results WHERE tournamentid =={tournamentid} and mask IS NOT NULL").fetchall()
+    individual_data = DB.execute("SELECT teamid from data.results WHERE tournamentid = ? and mask IS NOT NULL", (tournamentid,)).fetchall()
     if len(individual_data) == 0:
         individual_questions = False
     
-    team_rosters_sql = DB.execute(f"SELECT teamid, playerid FROM data.roster WHERE tournamentid =={tournamentid}").fetchall()
+    team_rosters_sql = DB.execute("SELECT teamid, playerid FROM data.roster WHERE tournamentid = ?", (tournamentid,)).fetchall()
     # print("rost:", team_rosters_sql)
     for pl in team_rosters_sql:
         if pl[0] not in team_players_id:
@@ -234,7 +234,7 @@ def process_one_tournament_from_DB(DB, tournamentid, players_rating, individual_
         else:
             player_based_team_ratings[tid] = independed_ELO(pl_rates, INDEPNDENT_SKILL_QUESTION)
 
-    team_results_sql = DB.execute(f"SELECT teamid, totalquestions, mask, place FROM results WHERE tournamentid =={tournamentid}").fetchall()
+    team_results_sql = DB.execute("SELECT teamid, totalquestions, mask, place FROM results WHERE tournamentid = ?", (tournamentid,)).fetchall()
     # print("res:", team_results_sql)
     for tm in team_results_sql:
         if not tm[0] in player_based_team_ratings:
@@ -514,7 +514,7 @@ def process_one_tournament_from_DB(DB, tournamentid, players_rating, individual_
                 
 #                 player_delta[pl] = team_delta[tm] * wl
 
-#     # print("t", team_delta, player_delta)
+#     # print("t", tournamentid, team_delta, player_delta)
 
 #     if detailed_print:
 #         print("Totaly: " + str(datetime.now() - start_time))
@@ -536,7 +536,7 @@ def season_by_datetime(date_value) -> int:
 
 def finalize_release(conn, release, player_rates, player_counts):
     # conn = sqlite3.connect(r'Output/rating.db')
-    release_deltas = conn.execute(f"SELECT playerid, SUM(deltarating), SUM(rated) FROM playerratingsdelta WHERE (releaseid = {release}) and (deltarating IS NOT NULL) GROUP BY playerid")
+    release_deltas = conn.execute("SELECT playerid, SUM(deltarating), SUM(rated) FROM playerratingsdelta WHERE (releaseid = ?) and (deltarating IS NOT NULL) GROUP BY playerid", (release,))
     prev_release_new_players = []
     rates_with_places = []
 
@@ -598,9 +598,9 @@ def process_all_data(rating_db, data_db, start_from_release = 1, in_memory_db = 
     # cursor.execute("ATTACH DATABASE ? AS data;", (data_db,))
     
     if start_from_release > 1:
-        players_rates = cursor.execute(f"SELECT playerid, playerrating FROM playerratings WHERE releaseid = {start_from_release-1}").fetchall()
+        players_rates = cursor.execute("SELECT playerid, playerrating FROM playerratings WHERE releaseid = ?", (start_from_release-1,)).fetchall()
         player_ratings = {x[0]:x[1] for x in players_rates}
-        players_rated = cursor.execute(f"SELECT playerid, SUM(maii_rating) FROM playerratingsdelta JOIN data.tournaments as tournaments ON playerratingsdelta.tournamentid=tournaments.tournamentid WHERE tournaments.dateEnd < '{season_to_date_string(start_from_release-1,  True)}' and maii_rating=1 GROUP BY playerid").fetchall()
+        players_rated = cursor.execute("SELECT playerid, SUM(maii_rating) FROM playerratingsdelta JOIN data.tournaments as tournaments ON playerratingsdelta.tournamentid=tournaments.tournamentid WHERE tournaments.dateEnd < ? and maii_rating=1 GROUP BY playerid", (season_to_date_string(start_from_release-1,  True),)).fetchall()
         players_rated_games_cnt = {x[0]:x[1] for x in players_rated}
     
     all_issues = []
@@ -700,7 +700,7 @@ def process_all_data(rating_db, data_db, start_from_release = 1, in_memory_db = 
             legs_data = []
             # team_places = sorted([x for x in delta], key = lambda x: -delta[x])
             
-            team_results = DBconn.execute(f"SELECT teamid, totalquestions, mask, place FROM results WHERE tournamentid =={t[0]}")
+            team_results = DBconn.execute("SELECT teamid, totalquestions, mask, place FROM results WHERE tournamentid = ?", (t[0],))
             for tm in team_results:
                 if tm[0] in delta:
                     if (not delta[tm[0]] is None):
@@ -725,7 +725,7 @@ def process_all_data(rating_db, data_db, start_from_release = 1, in_memory_db = 
                             q_last = q_cur
                             # bytes = f.write(my_t["current"]["name"] + "; " +str(delta[my_t["team"]["id"]])+ "; " +str(len(my_t["teamMembers"])) +"; "+ str(my_t["position"]) + "; " + str(team_places.index(my_t["team"]["id"])+1)+"; " + str(my_t["questionsTotal"]) + "; " + str(ELO_estimate(delta[my_t["team"]["id"]], qv))+"\n")
             
-            pl_results = DBconn.execute(f"SELECT playerid, teamid FROM roster WHERE tournamentid =={t[0]}")
+            pl_results = DBconn.execute("SELECT playerid, teamid FROM roster WHERE tournamentid = ?", (t[0],))
             for pl in pl_results:
                 if pl[0] in delta_pl:
                     players_delta_rows.append((release_num, pl[0], delta_pl[pl[0]], t[0], pl[1], rated))
@@ -860,15 +860,16 @@ def clear_rates(rates_db, data_db, start_from_release = 0):
     else:
 
         logging.info("    playerratings")        
-        cursor.execute(f'DELETE FROM playerratings WHERE releaseid >= {start_from_release};')
+        cursor.execute('DELETE FROM playerratings WHERE releaseid >= ?;', (start_from_release,))
         logging.info("    playerratingsdelta")        
-        cursor.execute(f'DELETE FROM playerratingsdelta WHERE releaseid >= {start_from_release};')
+        cursor.execute('DELETE FROM playerratingsdelta WHERE releaseid >= ?;', (start_from_release,))
+        sd = season_to_date_string(start_from_release-1, True)
         logging.info("    tournamentratings")        
-        cursor.execute(f'DELETE FROM tournamentratings WHERE ROWID IN (SELECT tournamentratings.ROWID FROM tournamentratings JOIN data.tournaments as tournaments ON tournamentratings.tournamentid=tournaments.tournamentid WHERE dateEnd >= "{season_to_date_string(start_from_release-1, True)}");')
+        cursor.execute('DELETE FROM tournamentratings WHERE ROWID IN (SELECT tournamentratings.ROWID FROM tournamentratings JOIN data.tournaments as tournaments ON tournamentratings.tournamentid=tournaments.tournamentid WHERE dateEnd >= ?);', (sd,))
         logging.info("    questionrating")        
-        cursor.execute(f'DELETE FROM questionrating WHERE ROWID IN (SELECT questionrating.ROWID FROM questionrating JOIN data.tournaments as tournaments ON questionrating.tournamentid=tournaments.tournamentid WHERE dateEnd >= "{season_to_date_string(start_from_release-1, True)}");')
+        cursor.execute('DELETE FROM questionrating WHERE ROWID IN (SELECT questionrating.ROWID FROM questionrating JOIN data.tournaments as tournaments ON questionrating.tournamentid=tournaments.tournamentid WHERE dateEnd >= ?);', (sd,))
         logging.info("    tournaments_legs")        
-        cursor.execute(f'DELETE FROM tournaments_legs WHERE ROWID IN (SELECT tournaments_legs.ROWID FROM tournaments_legs JOIN data.tournaments as tournaments ON tournaments_legs.tournamentid=tournaments.tournamentid WHERE dateEnd >= "{season_to_date_string(start_from_release-1, True)}");')
+        cursor.execute('DELETE FROM tournaments_legs WHERE ROWID IN (SELECT tournaments_legs.ROWID FROM tournaments_legs JOIN data.tournaments as tournaments ON tournaments_legs.tournamentid=tournaments.tournamentid WHERE dateEnd >= ?);', (sd,))
 
     conn.commit()
     conn.close()
@@ -961,7 +962,7 @@ def update_team_ratings(conn, actual_release = 0):
     # conn = sqlite3.connect(rating_db)
     # conn.execute("ATTACH DATABASE ? AS data;", (data_db,))
     
-    my_rost_value = conn.execute(f"SELECT base_roster.teamid as teamid, base_roster.player_id, playerratings.playerrating FROM data.base_roster as base_roster INNER JOIN playerratings ON base_roster.player_id = playerratings.playerid AND playerratings.releaseid = {actual_release} AND base_roster.releaseid = {actual_release} ORDER BY teamid").fetchall()
+    my_rost_value = conn.execute("SELECT base_roster.teamid as teamid, base_roster.player_id, playerratings.playerrating FROM data.base_roster as base_roster INNER JOIN playerratings ON base_roster.player_id = playerratings.playerid AND playerratings.releaseid = ? AND base_roster.releaseid = ? ORDER BY teamid", (actual_release, actual_release)).fetchall()
     all_rates = []
     team_id = 0
     loc_rates = []
@@ -1125,4 +1126,3 @@ if __name__ == "__main__":
     # cProfile.run('main()', 'profile_results.prof')
     # p = pstats.Stats('profile_results.prof')
     # p.strip_dirs().sort_stats('cumulative').print_stats(10)
-    
