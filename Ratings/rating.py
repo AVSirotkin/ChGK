@@ -431,7 +431,6 @@ def process_one_tournament_from_DB(DB, tournamentid, players_rating, individual_
     logger.debug(f"Process {tournamentid}")
     
     question_gets = {}
-    question_attempts = {}
     local_teams_rates = []
     question_values = []
     team_gets = {}
@@ -489,14 +488,10 @@ def process_one_tournament_from_DB(DB, tournamentid, players_rating, individual_
                     qid = i + 1
                     if not qid in question_gets:
                         question_gets[qid] = 0
-                        question_attempts[qid] = []
                     
                     if q == "1":
                         question_gets[qid] += 1
                         team_gets[tm[0]] += 1
-                        question_attempts[qid].append(player_based_team_ratings[tm[0]])
-                    if (q == "0")|(q == "?"):
-                        question_attempts[qid].append(player_based_team_ratings[tm[0]])
         else:
             if tm[1] is None:
                 issues.append((tm[0], "No question data"))
@@ -886,10 +881,10 @@ def process_all_data(rating_db, data_db, start_from_release = 1, in_memory_db = 
   
     # print(ordered_tournament_ids)
 
-    for t in tqdm(ordered_tournament_ids):
+    for t in tqdm(ordered_tournament_ids, disable=False):
 
         start = datetime.now()
-        print("Process tournament "+str(t[0])+ " start at "+str(start))
+        # print("Process tournament "+str(t[0])+ " start at "+str(start))
     
         while not t[1] < str(release_date):
 
@@ -908,8 +903,9 @@ def process_all_data(rating_db, data_db, start_from_release = 1, in_memory_db = 
         # print(tournament_info_dict[t]["questionQty"])
         QQuantity = {}
         if t[3]:
-            if json.loads(t[3]):
-                QQuantity = json.loads(t[3])
+            parsed = json.loads(t[3])
+            if parsed:
+                QQuantity = parsed
         
         for qqt in QQuantity:
             questionQty += QQuantity[qqt]
@@ -982,10 +978,15 @@ def process_all_data(rating_db, data_db, start_from_release = 1, in_memory_db = 
                     mask = team_data[tid]["mask"]
                     if mask is None:
                         continue
+                    L = len(mask)
                     for q, m in enumerate(mask):
                         if m == '-':
                             valid_mat[ti, q]     = False
                             rate_mat_team[ti, q] = np.nan
+                    if L < Q: 
+                        valid_mat[ti, L:]     = False
+                        rate_mat_team[ti, L:] = np.nan
+
 
                 atmost_arr    = np.full(T, np.nan)
                 atleast_arr   = np.full(T, np.nan)
@@ -1321,7 +1322,7 @@ def estimate_earliest_release(rating_db, data_db):
         return (season_by_datestring(mindata[0]))
 
 
-@profile
+# @profile
 def main():
 
     if len(sys.argv) <= 1:
