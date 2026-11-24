@@ -21,7 +21,7 @@ from API.site_api_tools import ChGK_API_connector
 #from API.site_api_tools import ChGK_API_connector
 import sqlite3
 
-from memory_profiler import profile
+# from memory_profiler import profile
 
 MIN_QUESTION_RATING = 0
 MAX_QUESTION_RATING = 10000
@@ -1036,7 +1036,7 @@ def update_tournaments_db(data_db):
             t["hideQuestionsTo"] = t["dateEnd"]
 
         conn.execute(f"INSERT OR REPLACE into tournaments (tournamentid, name, dateStart, dateEnd, typeoft_id, type, maii_rating, longName, lastSynchDate, hideQuestionsTo, questionQty, fulljson) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                           (t["id"], t["name"], t["dateStart"], t["dateEnd"], t["type"]["id"], t["type"]["name"], t["maiiRating"], t["longName"], current_date, t["hideQuestionsTo"], None if not "questionQty" in t else json.dumps(t["questionQty"]), json.dumps(t)))
+                           (t["id"], t["name"], t["dateStart"], t["dateEnd"], t["type"]["id"], t["type"]["name"], t["rating"], t["longName"], current_date, t["hideQuestionsTo"], None if not "questionQty" in t else json.dumps(t["questionQty"]), json.dumps(t)))
         s4 = time.time()
         request_time += (s2-s1)
         put_into_time += (s3-s2)
