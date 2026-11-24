@@ -54,20 +54,88 @@ def independed_ELO(R_list, Q = INDEPNDENT_SKILL_QUESTION, base = ELO_BASE, norm 
 def ELO_estimate(R, rates, base = ELO_BASE, norm = ELO_NORM):
     return sum([ELO(R, r, base, norm) for r in rates])
 
-def estimate_exact_prob(R, rates, base = ELO_BASE, norm = ELO_NORM):
-    p = [0.0]*(len(rates)+2)
-    p[0] = 1
+# def estimate_exact_prob(R, rates, base = ELO_BASE, norm = ELO_NORM):
+#     p = [0.0]*(len(rates)+2)
+#     p[0] = 1
 
-    for i in range(len(rates)):
-        pq = ELO(R, rates[i], base, norm)
-        for j in range(i+2):
-            p[i+1-j] = p[i+1-j] * (1-pq) + p[i-j] * pq
-    return p[:-1]
+#     for i in range(len(rates)):
+#         pq = ELO(R, rates[i], base, norm)
+#         for j in range(i+2):
+#             p[i+1-j] = p[i+1-j] * (1-pq) + p[i-j] * pq
+#     return p[:-1]
 
 
-def estimate_p_values(R, rates, N, base = ELO_BASE, norm = ELO_NORM):
-    p = estimate_exact_prob(R, rates, base, norm)
-    return (sum(p[:N+1]), sum(p[N:]))
+# def estimate_p_values(R, rates, N, base = ELO_BASE, norm = ELO_NORM):
+#     p = estimate_exact_prob(R, rates, base, norm)
+#     return (sum(p[:N+1]), sum(p[N:]))
+
+
+def _poisson_binomial_dist(R, rates_arr, base, norm):
+    """dist[k] = P(sum_i Bernoulli(p_i) = k),  p_i = ELO(R, rates_arr[i])."""
+    k = math.log(base) / norm
+    probs = expit(k * (R - rates_arr))
+    dist = np.array([1.0])
+    for p in probs:
+        dist = np.convolve(dist, (1.0 - p, p))
+    return dist
+
+
+def estimate_exact_prob(R, rates, base=None, norm=None):
+    if base is None: base = ELO_BASE
+    if norm is None: norm = ELO_NORM
+    rates_arr = np.asarray(rates, dtype=np.float64)
+    return _poisson_binomial_dist(R, rates_arr, base, norm).tolist()
+
+
+def estimate_p_values(R, rates, N, base=None, norm=None):
+    if base is None: base = ELO_BASE
+    if norm is None: norm = ELO_NORM
+    rates_arr = np.asarray(rates, dtype=np.float64)
+    dist = _poisson_binomial_dist(R, rates_arr, base, norm)
+    return (float(dist[:N+1].sum()),     # atmost = P(X <= N)
+            float(dist[N:].sum()))       # atleast = P(X >= N)
+
+def estimate_p_values_batch(deltas, valid_mat, Ns, qv, base=None, norm=None):
+    """Батч estimate_p_values для всех команд турнира.
+
+    deltas    : (T,) float  — delta[teamid] (R для каждой команды)
+    valid_mat : (T, Q) bool — True если mask[t][q] != '-'
+    Ns        : (T,) int    — сколько взяла каждая команда
+    qv        : (Q,) float  — сложности вопросов турнира
+
+    Возвращает (atmost, atleast) — по (T,) float.
+    Эквивалентно [estimate_p_values(deltas[t], qv[valid_mat[t]], Ns[t]) for t].
+    """
+    if base is None: base = ELO_BASE
+    if norm is None: norm = ELO_NORM
+    deltas    = np.asarray(deltas,    dtype=np.float64)
+    valid_mat = np.asarray(valid_mat, dtype=np.float64)
+    Ns        = np.asarray(Ns,        dtype=np.int64)
+    qv        = np.asarray(qv,        dtype=np.float64)
+    T, Q = valid_mat.shape
+
+    k     = math.log(base) / norm
+    probs = expit(k * (deltas[:, None] - qv[None, :])) * valid_mat      # (T, Q)
+
+    # Пуассон-биномиальная свёртка, векторизованная по T
+    dist = np.zeros((T, 1))
+    dist[:, 0] = 1.0
+    for q in range(Q):
+        pq = probs[:, q]
+        new_dist = np.zeros((T, q + 2))
+        new_dist[:, :q+1]  = dist * (1.0 - pq)[:, None]
+        new_dist[:, 1:q+2] += dist * pq[:, None]
+        dist = new_dist                                                  # (T, Q+1)
+
+    cdf    = np.cumsum(dist, axis=1)                                     # (T, Q+1)
+    idx_hi = np.minimum(Ns, Q)
+    atmost  = cdf[np.arange(T), idx_hi]
+    atleast = np.where(
+        Ns <= 0,
+        1.0,
+        1.0 - cdf[np.arange(T), np.minimum(np.maximum(Ns - 1, 0), Q)],
+    )
+    return atmost, atleast
 
 def max_like_old(R, rates, gets, is_team = True, max_steps = 10000, eps = 0.00001, base = ELO_BASE, norm = ELO_NORM):
 #    start_time = datetime.now()
@@ -256,7 +324,21 @@ def max_like_batch(R_vec, rate_mat, gets_vec, is_team=True,
 
     return R
 
+def team_perf_batch(Ns, rate_mat, base=None, norm=None):
+    """Батч team_perf = max_like(1000, qv_faced, Ns) для всех команд турнира.
 
+    Ns       : (T,) int    — сколько взяла каждая команда
+    rate_mat : (T, Q) float — qv с NaN там, где mask == '-' (не слышала)
+    Возвращает (T,) float — team_perf для каждой команды.
+    """
+    if base is None: base = ELO_BASE
+    if norm is None: norm = ELO_NORM
+    Ns       = np.asarray(Ns,       dtype=np.float64)
+    rate_mat = np.asarray(rate_mat, dtype=np.float64)
+    T        = rate_mat.shape[0]
+    R_init   = np.full(T, 1000.0)
+    # max_like_batch ожидает (Q, T): столбец t = «задача» для команды t
+    return max_like_batch(R_init, rate_mat, Ns, is_team=True, base=base, norm=norm)
 
 
 
@@ -430,6 +512,7 @@ def process_one_tournament_from_DB(DB, tournamentid, players_rating, individual_
                 team_gets[tm[0]] = tm[1]
                 total_gets += tm[1]
     # print("tg", team_gets)
+
     local_teams_rates = [player_based_team_ratings[tid] for tid in player_based_team_ratings if (not player_based_team_ratings[tid] is None) and (not team_gets[tid] is None)]
     
     score = {}
@@ -863,77 +946,121 @@ def process_all_data(rating_db, data_db, start_from_release = 1, in_memory_db = 
         if save_data:
             qvalues = [(t[0], i+1, qvl) for (i,qvl) in enumerate(qv)]
             tournamentrating_data = []
-            players_delta_rows = []
-            legs_data = []
-            # team_places = sorted([x for x in delta], key = lambda x: -delta[x])
-            
-            team_results = DBconn.execute("SELECT teamid, totalquestions, mask, place FROM results WHERE tournamentid = ?", (t[0],))
+            players_delta_rows    = []
+            legs_data             = []
+
+            tourn_id = t[0]                       # <-- фиксируем id турнира ДО затенения
+
+            # ---------- ФАЗА A. Собираем массивы ----------
+            team_data = {}
+            team_results = DBconn.execute(
+                "SELECT teamid, totalquestions, mask, place FROM results WHERE tournamentid = ?",
+                (tourn_id,),
+            )
             for tm in team_results:
-                if tm[0] in delta:
-                    if (not delta[tm[0]] is None):
-                        if not tm[2] is None: 
-                            atmost, atleast = estimate_p_values(delta[tm[0]], [q for q, m in zip(qv, tm[2]) if m != "-"], tm[1]) if (not (tm[1] == None)) else (None, None)
-                            team_perf = max_like(1000, [q for q, m in zip(qv, tm[2]) if m != "-"], tm[1]) if (not (tm[1] == None)) else None
-                            tournamentrating_data.append((t[0], tm[0], delta[tm[0]], ELO_estimate(delta[tm[0]], [q for q, m in zip(qv, tm[2]) if m != "-"]), atleast, atmost, team_perf))
-                        else:
-                            atmost, atleast = estimate_p_values(delta[tm[0]], qv, tm[1]) if (not (tm[1] == None)) else (None, None)
-                            team_perf = max_like(1000, qv, tm[1]) if (not (tm[1] == None)) else None
-                            tournamentrating_data.append((t[0], tm[0], delta[tm[0]], ELO_estimate(delta[tm[0]], qv), atleast, atmost, team_perf))
+                tid = tm[0]
+                if tid not in delta or delta[tid] is None:
+                    continue
+                team_data[tid] = {"tm": tm, "delta": delta[tid], "mask": tm[2], "gets": tm[1]}
 
-                    q_last = 0
-                    if (not tm[2] is None) and (not delta[tm[0]] is None):
-                        for qqt in sorted(QQuantity, key=lambda x: int(x)):
-                            leg_N = QQuantity[qqt]
-                            q_cur = q_last + leg_N
-                            leg_Total = sum([x=="1" for x in tm[2][q_last:q_cur]])
-                            atmost, atleast = estimate_p_values(delta[tm[0]], [q for q, m in zip(qv[q_last:q_cur], tm[2][q_last:q_cur]) if m != "-"], leg_Total)
+            team_ids = sorted(team_data.keys())
+            T = len(team_ids)
+            Q = len(qv)
 
-                            legs_data.append((t[0], tm[0], int(qqt), leg_N, tm[2][q_last:q_cur],leg_Total, ELO_estimate(delta[tm[0]], [q for q, m in zip(qv[q_last:q_cur], tm[2][q_last:q_cur]) if m != "-"]), atleast, atmost))
-                            q_last = q_cur
-                            # bytes = f.write(my_t["current"]["name"] + "; " +str(delta[my_t["team"]["id"]])+ "; " +str(len(my_t["teamMembers"])) +"; "+ str(my_t["position"]) + "; " + str(team_places.index(my_t["team"]["id"])+1)+"; " + str(my_t["questionsTotal"]) + "; " + str(ELO_estimate(delta[my_t["team"]["id"]], qv))+"\n")
-            
-            pl_results = DBconn.execute("SELECT playerid, teamid FROM roster WHERE tournamentid = ?", (t[0],))
+            if T > 0:
+                qv_arr     = np.array(qv, dtype=np.float64)
+                deltas_arr = np.array([team_data[tid]["delta"] for tid in team_ids], dtype=np.float64)
+                Ns_arr     = np.array([
+                    team_data[tid]["gets"] if team_data[tid]["gets"] is not None else 0
+                    for tid in team_ids
+                ], dtype=np.int64)
+                has_gets = np.array([team_data[tid]["gets"] is not None for tid in team_ids])
+
+                valid_mat     = np.ones((T, Q), dtype=bool)
+                rate_mat_team = np.tile(qv_arr, (T, 1))
+                for ti, tid in enumerate(team_ids):
+                    mask = team_data[tid]["mask"]
+                    if mask is None:
+                        continue
+                    for q, m in enumerate(mask):
+                        if m == '-':
+                            valid_mat[ti, q]     = False
+                            rate_mat_team[ti, q] = np.nan
+
+                atmost_arr    = np.full(T, np.nan)
+                atleast_arr   = np.full(T, np.nan)
+                team_perf_arr = np.full(T, np.nan)
+
+                idx_tour = np.where(has_gets)[0]
+                if idx_tour.size > 0:
+                    am, al = estimate_p_values_batch(
+                        deltas_arr[idx_tour], valid_mat[idx_tour], Ns_arr[idx_tour], qv_arr
+                    )
+                    atmost_arr[idx_tour]  = am
+                    atleast_arr[idx_tour] = al
+                    team_perf_arr[idx_tour] = team_perf_batch(
+                        Ns_arr[idx_tour], rate_mat_team[idx_tour]
+                    )
+
+                # ---------- ФАЗА C. Запись tournamentrating_data ----------
+                for ti, tid in enumerate(team_ids):
+                    if not has_gets[ti]:
+                        continue
+                    td = team_data[tid]
+                    rates_for_elo = qv_arr[valid_mat[ti]].tolist()
+                    tournamentrating_data.append((
+                        tourn_id, tid, td["delta"],
+                        ELO_estimate(td["delta"], rates_for_elo),
+                        float(atleast_arr[ti]),        # atleast = P(X >= N)
+                        float(atmost_arr[ti]),         # atmost  = P(X <= N)
+                        float(team_perf_arr[ti]),
+                    ))
+
+                # ---------- ФАЗА D. Леги ----------
+                q_last = 0
+                for qqt in sorted(QQuantity, key=lambda x: int(x)):
+                    leg_N = QQuantity[qqt]
+                    q_cur = q_last + leg_N
+
+                    idx_leg = np.array([
+                        ti for ti, tid in enumerate(team_ids)
+                        if team_data[tid]["mask"] is not None
+                    ], dtype=np.int64)
+
+                    if idx_leg.size > 0:
+                        leg_qv    = qv_arr[q_last:q_cur]
+                        leg_valid = valid_mat[idx_leg, q_last:q_cur]
+                        leg_Ns    = np.array([
+                            sum(1 for c in team_data[team_ids[ti]]["mask"][q_last:q_cur] if c == '1')
+                            for ti in idx_leg
+                        ], dtype=np.int64)
+
+                        leg_atmost, leg_atleast = estimate_p_values_batch(
+                            deltas_arr[idx_leg], leg_valid, leg_Ns, leg_qv
+                        )
+
+                        for k, ti in enumerate(idx_leg):
+                            tid = team_ids[ti]
+                            td  = team_data[tid]
+                            leg_rates = [qv_arr[q] for q in range(q_last, q_cur) if td["mask"][q] != '-']
+                            legs_data.append((
+                                tourn_id, tid, int(qqt), leg_N,
+                                td["mask"][q_last:q_cur], int(leg_Ns[k]),
+                                ELO_estimate(td["delta"], leg_rates),
+                                float(leg_atleast[k]), float(leg_atmost[k]),
+                            ))
+                    q_last = q_cur
+
+            # ---------- players_delta_rows (порядок как в оригинале) ----------
+            pl_results = DBconn.execute(
+                "SELECT playerid, teamid FROM roster WHERE tournamentid = ?", (tourn_id,)
+            )
             for pl in pl_results:
                 if pl[0] in delta_pl:
-                    players_delta_rows.append((release_num, pl[0], delta_pl[pl[0]], t[0], pl[1], rated))
+                    players_delta_rows.append((release_num, pl[0], delta_pl[pl[0]], tourn_id, pl[1], rated))
                 else:
-                    players_delta_rows.append((release_num, pl[0], None, t[0], pl[1], rated))
-
-   
-                        
-
-
-            # else:        
-            #     for my_t in data:
-            #         if my_t["team"]["id"] in delta:
-            #             if (not delta[my_t["team"]["id"]] is None):
-            #         # if ((not (my_t["mask"] == None)) |  (not (my_t["questionsTotal"] == None))) and (not delta[my_t["team"]["id"]] is None):
-            #             # if my_t["team"]["id"] in delta:
-            #                 atmost, atleast = estimate_p_values(delta[my_t["team"]["id"]], qv, my_t["questionsTotal"]) if (not (my_t["questionsTotal"] == None)) else (None, None)
-            #                 team_perf = max_like(1000, qv, my_t["questionsTotal"]) if (not (my_t["questionsTotal"] == None)) else None
-            #                 tournamentrating_data.append((t, my_t["team"]["id"], delta[my_t["team"]["id"]], ELO_estimate(delta[my_t["team"]["id"]], qv), atleast, atmost, team_perf))
-            #                 for pld in my_t["teamMembers"]:
-            #                     roster_data.append((t, pld["player"]["id"], my_t["team"]["id"]))
-            #                     if pld["player"]["id"] in delta_pl:
-            #                         players_delta_rows.append((release_num, pld["player"]["id"], delta_pl[pld["player"]["id"]], t, my_t["team"]["id"],rated))
-            #                     else:
-            #                         players_delta_rows.append((release_num, pld["player"]["id"], None, t, my_t["team"]["id"],rated))
-
-            #                 # q_diff.append(abs(my_t["questionsTotal"] - ELO_estimate(delta[my_t["team"]["id"]], qv)))
-            #                 # q2_diff.append((my_t["questionsTotal"] - ELO_estimate(delta[my_t["team"]["id"]], qv))**2)
-            #             q_last = 0
-                        
-            #             if (not my_t["mask"] is None) and (not delta[my_t["team"]["id"]] is None):
-            #                 for qqt in sorted(tournament_info_dict[t]["questionQty"], key=lambda x: int(x)):
-            #                     leg_N = tournament_info_dict[t]["questionQty"][qqt]
-            #                     q_cur = q_last + leg_N
-            #                     leg_Total = sum([x=="1" for x in  my_t["mask"][q_last:q_cur]])
-            #                     atmost, atleast = estimate_p_values(delta[my_t["team"]["id"]], qv[q_last:q_cur], leg_Total)
-
-            #                     legs_data.append((t, my_t["team"]["id"], int(qqt), leg_N, my_t["mask"][q_last:q_cur],leg_Total, ELO_estimate(delta[my_t["team"]["id"]], qv[q_last:q_cur]), atleast, atmost))
-            #                     q_last = q_cur
-            #                     # bytes = f.write(my_t["current"]["name"] + "; " +str(delta[my_t["team"]["id"]])+ "; " +str(len(my_t["teamMembers"])) +"; "+ str(my_t["position"]) + "; " + str(team_places.index(my_t["team"]["id"])+1)+"; " + str(my_t["questionsTotal"]) + "; " + str(ELO_estimate(delta[my_t["team"]["id"]], qv))+"\n")
-            
+                    players_delta_rows.append((release_num, pl[0], None,              tourn_id, pl[1], rated))            
+        
         cursor.executemany('INSERT INTO questionrating VALUES(?,?,?);', qvalues)            
         cursor.executemany('INSERT INTO tournamentratings VALUES(?,?,?,?,?,?,?);', tournamentrating_data)    
         cursor.executemany('INSERT INTO tournaments_legs VALUES(?,?,?,?,?,?,?,?,?);', legs_data)        
