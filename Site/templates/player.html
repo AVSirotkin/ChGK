@@ -14,7 +14,7 @@
           
    }
 </script>
-
+{% if not (playername == "Нет данных") %}
 
   <h2>{{playerid}} {{playername}}</h2>
   <h4>Текущее место: <a href="/players?page={{(ratings[0].place/500)|round(0,'ceil')|int }}#{{playerid}}">{{ratings[0].place}}</h2>
@@ -70,6 +70,7 @@
       {% endfor %}
     </tbody>
   </table>
-
-
+{% else %}
+{% endif %}
+<h4>Данных об игроке с ID {{playerid}} не найдено</h4>
 {% endblock %}
